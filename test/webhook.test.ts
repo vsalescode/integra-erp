@@ -2,10 +2,13 @@ import type { FastifyInstance } from 'fastify';
 import { construirAplicacao } from '../src/aplicacao.js';
 import { lerConfiguracao } from '../src/configuracao.js';
 import { assinar } from '../src/pedidos/assinatura.js';
+import { pino } from 'pino';
 import { PublicadorEmMemoria } from '../src/pedidos/publicador.js';
+import { RecebimentoEmMemoria } from '../src/pedidos/recebimento.js';
+import { AMBIENTE_TESTE, SEGREDO_TESTE } from './suporte/ambiente.js';
 import { pedidoExemplo } from '../scripts/pedido-exemplo.js';
 
-const SEGREDO = 'segredo-de-teste-com-pelo-menos-32-caracteres';
+const SEGREDO = SEGREDO_TESTE;
 const AGORA = new Date('2026-12-13T13:00:00Z');
 const ROTA = '/webhooks/loja/pedidos';
 
@@ -15,10 +18,10 @@ let publicador: PublicadorEmMemoria;
 beforeEach(() => {
   publicador = new PublicadorEmMemoria();
   app = construirAplicacao({
-    configuracao: lerConfiguracao({ SEGREDO_WEBHOOK_LOJA: SEGREDO }),
-    publicador,
+    configuracao: lerConfiguracao(AMBIENTE_TESTE),
+    recebimento: new RecebimentoEmMemoria(publicador),
     relogio: () => AGORA,
-    logger: false,
+    log: pino({ level: 'silent' }),
   });
 });
 
@@ -46,7 +49,37 @@ describe('POST /webhooks/loja/pedidos', () => {
     expect(resposta.json()).toEqual({ id: 'LOJA-000123', status: 'RECEBIDO' });
     expect(publicador.publicados).toHaveLength(1);
     expect(publicador.publicados[0]?.pedido.itens.map((item) => item.sku)).toEqual(['CAMISETA-P', 'CANECA-01']);
-    expect(publicador.publicados[0]?.recebidoEm).toEqual(AGORA);
+    expect(publicador.publicados[0]?.recebidoEm).toBe(AGORA.toISOString());
+  });
+
+  it('pedido reenviado com o mesmo conteúdo responde 200 e não publica de novo', async () => {
+    const corpo = JSON.stringify(pedidoExemplo());
+    await enviar(corpo);
+    const resposta = await enviar(corpo);
+
+    expect(resposta.statusCode).toBe(200);
+    expect(resposta.json()).toEqual({ id: 'LOJA-000123', status: 'RECEBIDO' });
+    expect(publicador.publicados).toHaveLength(1);
+  });
+
+  it('mesmo id com conteúdo diferente responde 409', async () => {
+    await enviar(JSON.stringify(pedidoExemplo()));
+    const outro = pedidoExemplo({ itens: [{ sku: 'CANECA-01', quantidade: 1, precoUnitario: '35.00' }], total: '35.00' });
+    const resposta = await enviar(JSON.stringify(outro));
+
+    expect(resposta.statusCode).toBe(409);
+    expect(publicador.publicados).toHaveLength(1);
+  });
+
+  it('responde 503 quando não consegue publicar, e publica no reenvio', async () => {
+    publicador.falharProximas = 1;
+    const corpo = JSON.stringify(pedidoExemplo());
+
+    expect((await enviar(corpo)).statusCode).toBe(503);
+    const reenvio = await enviar(corpo);
+    expect(reenvio.statusCode).toBe(200);
+    expect(reenvio.json()).toEqual({ id: 'LOJA-000123', status: 'RECEBIDO' });
+    expect(publicador.publicados).toHaveLength(1);
   });
 
   it('confere a assinatura sobre os bytes exatos, mesmo com espaços e acentos', async () => {

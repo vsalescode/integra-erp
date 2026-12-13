@@ -1,25 +1,22 @@
-import Fastify, { type FastifyInstance, type FastifyServerOptions } from 'fastify';
+import Fastify, { type FastifyBaseLogger, type FastifyInstance } from 'fastify';
 import type { Configuracao } from './configuracao.js';
 import { responderProblema } from './http/problemas.js';
-import { CABECALHO_ASSINATURA } from './pedidos/assinatura.js';
-import type { PublicadorPedidos } from './pedidos/publicador.js';
+import { criarLogger } from './log.js';
+import type { RecebimentoPedidos } from './pedidos/recebimento.js';
 import { rotasWebhook } from './pedidos/rotas-webhook.js';
 
 export interface DependenciasAplicacao {
   configuracao: Configuracao;
-  publicador: PublicadorPedidos;
+  recebimento: RecebimentoPedidos;
   relogio?: () => Date;
-  logger?: FastifyServerOptions['logger'];
+  log?: FastifyBaseLogger;
 }
 
 export function construirAplicacao(dependencias: DependenciasAplicacao): FastifyInstance {
-  const { configuracao, publicador, relogio = () => new Date() } = dependencias;
+  const { configuracao, recebimento, relogio = () => new Date() } = dependencias;
 
   const app = Fastify({
-    logger: dependencias.logger ?? {
-      level: configuracao.nivelLog,
-      redact: [`req.headers["${CABECALHO_ASSINATURA}"]`, 'req.headers.authorization'],
-    },
+    loggerInstance: dependencias.log ?? criarLogger(configuracao.nivelLog, 'api'),
     requestIdHeader: 'x-request-id',
   });
 
@@ -32,7 +29,7 @@ export function construirAplicacao(dependencias: DependenciasAplicacao): Fastify
   app.register(rotasWebhook, {
     segredo: configuracao.segredoWebhookLoja,
     toleranciaSegundos: configuracao.toleranciaAssinaturaSegundos,
-    publicador,
+    recebimento,
     relogio,
   });
 

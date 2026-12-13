@@ -1,25 +1,29 @@
 import { lerConfiguracao } from '../src/configuracao.js';
-
-const SEGREDO = 'segredo-de-teste-com-pelo-menos-32-caracteres';
+import { AMBIENTE_TESTE } from './suporte/ambiente.js';
 
 describe('lerConfiguracao', () => {
-  it('usa padrões quando só o segredo é informado', () => {
-    expect(lerConfiguracao({ SEGREDO_WEBHOOK_LOJA: SEGREDO })).toEqual({
+  it('usa os padrões para o que não foi informado', () => {
+    expect(lerConfiguracao(AMBIENTE_TESTE)).toEqual({
       porta: 3000,
       nivelLog: 'info',
-      segredoWebhookLoja: SEGREDO,
+      segredoWebhookLoja: AMBIENTE_TESTE.SEGREDO_WEBHOOK_LOJA,
       toleranciaAssinaturaSegundos: 300,
+      urlBanco: AMBIENTE_TESTE.URL_BANCO,
+      urlRabbitmq: AMBIENTE_TESTE.URL_RABBITMQ,
+      esperasRetryMs: [5000, 30000, 120000],
+      prefetchWorker: 10,
     });
   });
 
-  it('lê porta e tolerância como números', () => {
-    const configuracao = lerConfiguracao({ SEGREDO_WEBHOOK_LOJA: SEGREDO, PORTA: '8080', TOLERANCIA_ASSINATURA_SEGUNDOS: '60' });
+  it('converte números e a lista de esperas', () => {
+    const configuracao = lerConfiguracao({ ...AMBIENTE_TESTE, PORTA: '8080', ESPERAS_RETRY_MS: '100,200' });
     expect(configuracao.porta).toBe(8080);
-    expect(configuracao.toleranciaAssinaturaSegundos).toBe(60);
+    expect(configuracao.esperasRetryMs).toEqual([100, 200]);
   });
 
-  it('falha com mensagem clara sem segredo ou com segredo curto', () => {
-    expect(() => lerConfiguracao({})).toThrow(/SEGREDO_WEBHOOK_LOJA/);
-    expect(() => lerConfiguracao({ SEGREDO_WEBHOOK_LOJA: 'curto' })).toThrow(/32 caracteres/);
+  it('falha logo quando falta algo obrigatório', () => {
+    expect(() => lerConfiguracao({})).toThrow(/SEGREDO_WEBHOOK_LOJA[\s\S]*URL_BANCO[\s\S]*URL_RABBITMQ/);
+    expect(() => lerConfiguracao({ ...AMBIENTE_TESTE, SEGREDO_WEBHOOK_LOJA: 'curto' })).toThrow(/32 caracteres/);
+    expect(() => lerConfiguracao({ ...AMBIENTE_TESTE, ESPERAS_RETRY_MS: '5s,30s' })).toThrow(/ESPERAS_RETRY_MS/);
   });
 });

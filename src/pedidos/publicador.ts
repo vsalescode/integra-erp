@@ -1,22 +1,19 @@
-import type { PedidoLoja } from './pedido.js';
+import type { MensagemPedido } from './mensagem.js';
 
-export interface PedidoRecebido {
-  pedido: PedidoLoja;
-  recebidoEm: Date;
-}
-
-/**
- * Porta de saída: para onde vai o pedido depois de validado. Nesta etapa fica em memória;
- * na próxima, a implementação publica numa fila do RabbitMQ sem mudar a rota do webhook.
- */
+/** Para onde vai o pedido aceito. A implementação de produção publica no RabbitMQ. */
 export interface PublicadorPedidos {
-  publicar(recebido: PedidoRecebido): Promise<void>;
+  publicar(mensagem: MensagemPedido): Promise<void>;
 }
 
 export class PublicadorEmMemoria implements PublicadorPedidos {
-  readonly publicados: PedidoRecebido[] = [];
+  readonly publicados: MensagemPedido[] = [];
+  falharProximas = 0;
 
-  async publicar(recebido: PedidoRecebido): Promise<void> {
-    this.publicados.push(recebido);
+  async publicar(mensagem: MensagemPedido): Promise<void> {
+    if (this.falharProximas > 0) {
+      this.falharProximas--;
+      throw new Error('fila indisponível');
+    }
+    this.publicados.push(mensagem);
   }
 }
