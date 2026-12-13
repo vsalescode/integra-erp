@@ -1,8 +1,5 @@
 # ADR 001: assinatura e validação do webhook
 
-**Status:** aceito  
-**Data:** 13/12/2026
-
 ## Contexto
 
 A loja avisa cada pedido novo com um POST numa URL pública. Sem autenticação, qualquer um consegue mandar pedido falso, e um pedido verdadeiro pode ser capturado e reenviado depois. Pedido com dado errado também não pode chegar no Mini ERP.
