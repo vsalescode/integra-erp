@@ -1,0 +1,34 @@
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_DB: integra
+      POSTGRES_USER: integra
+      POSTGRES_PASSWORD: ${SENHA_BANCO:?defina SENHA_BANCO no .env}
+    ports:
+      - "5433:5432"
+    volumes:
+      - dados-postgres:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U integra -d integra"]
+      interval: 5s
+      retries: 10
+
+  rabbitmq:
+    image: rabbitmq:4-management-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: integra
+      RABBITMQ_DEFAULT_PASS: ${SENHA_RABBITMQ:?defina SENHA_RABBITMQ no .env}
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    volumes:
+      - dados-rabbitmq:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      retries: 10
+
+volumes:
+  dados-postgres:
+  dados-rabbitmq:
