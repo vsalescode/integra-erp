@@ -1,24 +1,23 @@
-# ADR 001: webhook de pedidos assinado e validado antes de qualquer processamento
+# ADR 001: assinatura e validação do webhook
 
-Data: 13/12/2026. Status: aceito.
+**Status:** aceito  
+**Data:** 13/12/2026
 
 ## Contexto
 
-A loja virtual avisa o Integra ERP de cada pedido novo com um POST. A rota é pública, então qualquer pessoa que descubra a URL pode mandar um pedido falso, e um pedido legítimo pode ser capturado e reenviado. Além disso, pedidos com dados errados (total que não bate, SKU inexistente no formato do ERP) não podem chegar ao Mini ERP.
+A loja avisa cada pedido novo com um POST numa URL pública. Sem autenticação, qualquer um consegue mandar pedido falso, e um pedido verdadeiro pode ser capturado e reenviado depois. Pedido com dado errado também não pode chegar no Mini ERP.
 
 ## Decisão
 
-1. **Assinatura HMAC-SHA256** com um segredo compartilhado entre loja e hub. A loja envia `X-Loja-Timestamp` (segundos Unix) e `X-Loja-Assinatura: sha256=<hex>`, calculada sobre `"<timestamp>.<corpo>"`. É o mesmo modelo usado por Stripe e GitHub.
-2. **Proteção contra replay**: o timestamp entra na assinatura e só é aceito dentro de uma tolerância (padrão 5 minutos). Reenviar uma requisição antiga falha mesmo com a assinatura original.
-3. **Assinatura sobre os bytes crus**: a rota recebe o corpo como `Buffer` e só faz o `JSON.parse` depois de conferir a assinatura. Reserializar o JSON mudaria espaços ou a ordem das chaves e quebraria a verificação.
-4. **Comparação em tempo constante** (`crypto.timingSafeEqual`), para não vazar a assinatura correta pelo tempo de resposta.
-5. **Validação com Zod** do pedido inteiro, com regras de negócio: total igual à soma dos itens, SKU no formato do Mini ERP (normalizado para maiúsculas) e sem SKU repetido.
-6. **Dinheiro como texto** (`"199.90"`) e somas em centavos inteiros, nunca em `number` com casas decimais.
-7. **Resposta 202 Accepted**: o webhook só confirma o recebimento. O processamento real (fila e chamada ao ERP) acontece depois, de forma assíncrona, para a loja não esperar o ERP.
-8. **Erros em Problem Details** (RFC 9457), no mesmo formato do Mini ERP: 400 JSON malformado, 401 assinatura, 413 corpo acima de 256 KB, 415 Content-Type, 422 pedido inválido com a lista de campos.
+- A loja assina `<timestamp>.<corpo>` com HMAC-SHA256 e um segredo combinado com o hub. O timestamp vai no cabeçalho `X-Loja-Timestamp` e só vale por 5 minutos, então reenviar uma requisição antiga não funciona.
+- A assinatura é conferida em cima dos bytes que chegaram, antes do `JSON.parse`. Se o corpo fosse convertido e serializado de novo, espaços e ordem das chaves podiam mudar e a assinatura não bateria.
+- A comparação usa `timingSafeEqual`.
+- O pedido é validado com Zod: o total tem que bater com a soma dos itens, o SKU segue o formato do Mini ERP e não pode repetir.
+- Valores em dinheiro chegam como texto (`"49.90"`) e as contas são feitas em centavos.
+- O webhook responde `202` e só registra o recebimento. O processamento fica para a fila, assim a loja não espera o ERP.
 
 ## Consequências
 
-- O motivo exato de uma assinatura recusada (ausente, expirada, incorreta) vai só para o log; quem chama recebe sempre a mesma resposta 401.
-- O destino do pedido validado é a interface `PublicadorPedidos`. Nesta etapa a implementação guarda em memória; na etapa 2 ela passa a publicar no RabbitMQ sem mudar a rota.
-- A idempotência (mesmo pedido recebido duas vezes) fica para a etapa 2, junto com a fila.
+- Quem chama recebe sempre o mesmo `401`; o motivo (sem cabeçalho, expirado ou assinatura errada) fica só no log.
+- O pedido validado vai para a interface `PublicadorPedidos`. Por enquanto ela guarda em memória; na etapa 2 passa a publicar no RabbitMQ sem mudar a rota.
+- Pedido repetido ainda não é tratado. Isso entra junto com a fila.

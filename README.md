@@ -1,57 +1,49 @@
 # Integra ERP
 
-Hub de integrações em Node.js e TypeScript que recebe pedidos de lojas virtuais e os entrega ao [Mini ERP](https://github.com/vsalescode/mini-erp).
+Serviço em Node.js e TypeScript que recebe pedidos de uma loja virtual por webhook e repassa para o [Mini ERP](https://github.com/vsalescode/mini-erp).
 
-> Projeto em construção. Esta versão cobre a etapa 1: o webhook que recebe e valida os pedidos.
-
-## Funcionalidades
-
-- Webhook `POST /webhooks/loja/pedidos` que recebe pedidos da loja.
-- Autenticação por assinatura HMAC-SHA256 com proteção contra reenvio (replay).
-- Validação do pedido com Zod, incluindo total igual à soma dos itens e SKU no formato do Mini ERP.
-- Erros no formato Problem Details (RFC 9457), com a lista de campos inválidos.
-- Logs estruturados em JSON (Pino) com `x-request-id` para rastrear cada requisição.
-- Script que simula a loja e envia pedidos assinados.
+Por enquanto só a entrada está pronta: o webhook recebe o pedido, confere a assinatura e valida os dados. Fila, worker e integração com o ERP vêm nas próximas etapas.
 
 ## Tecnologias
 
-Node.js 24+, TypeScript, Fastify 5, Zod 4, Pino, Jest e ts-jest.
+Node.js 24+, TypeScript, Fastify, Zod, Pino e Jest.
 
 ## Rodando localmente
 
-```bash
+```powershell
 npm install
-cp .env.example .env   # ajuste o SEGREDO_WEBHOOK_LOJA
-npm run dev            # carrega o .env, se existir, e reinicia a cada alteração
+Copy-Item .env.example .env
+npm run dev
 ```
 
-Em produção: `npm run build` e `npm start`, com as variáveis definidas no ambiente.
+Troque o `SEGREDO_WEBHOOK_LOJA` no `.env` (mínimo de 32 caracteres). Para rodar a versão compilada: `npm run build` e `npm start`.
 
-| Variável | Padrão | Descrição |
-| --- | --- | --- |
-| `PORTA` | `3000` | Porta HTTP |
-| `NIVEL_LOG` | `info` | Nível do log (Pino) |
-| `SEGREDO_WEBHOOK_LOJA` | obrigatória | Segredo compartilhado com a loja, mínimo 32 caracteres |
-| `TOLERANCIA_ASSINATURA_SEGUNDOS` | `300` | Diferença máxima aceita entre o timestamp da loja e o relógio do servidor |
+Variáveis:
+
+- `PORTA`: padrão `3000`
+- `NIVEL_LOG`: padrão `info`
+- `SEGREDO_WEBHOOK_LOJA`: obrigatória, compartilhada com a loja
+- `TOLERANCIA_ASSINATURA_SEGUNDOS`: padrão `300`
 
 ## Uso
 
-Com o servidor rodando, simule a loja enviando um pedido assinado:
+O script `loja:enviar` faz o papel da loja e manda um pedido assinado:
 
-```bash
-SEGREDO_WEBHOOK_LOJA=<mesmo segredo do servidor> npm run loja:enviar
-npm run loja:enviar -- --assinatura-errada   # deve responder 401
+```powershell
+$env:SEGREDO_WEBHOOK_LOJA = '<o mesmo do .env>'
+npm run loja:enviar
+npm run loja:enviar -- --assinatura-errada
 ```
 
-### Contrato do webhook
+### Webhook
 
-Cabeçalhos:
+`POST /webhooks/loja/pedidos`
 
-- `Content-Type: application/json`
-- `X-Loja-Timestamp`: segundos desde 1970 (Unix)
-- `X-Loja-Assinatura`: `sha256=` + HMAC-SHA256 em hexadecimal de `"<timestamp>.<corpo>"`
-
-Corpo:
+| Cabeçalho | Valor |
+|---|---|
+| `Content-Type` | `application/json` |
+| `X-Loja-Timestamp` | horário do envio em segundos (Unix) |
+| `X-Loja-Assinatura` | `sha256=` + HMAC-SHA256 em hex de `<timestamp>.<corpo>` |
 
 ```json
 {
@@ -67,34 +59,33 @@ Corpo:
 }
 ```
 
-Respostas:
-
 | Status | Quando |
-| --- | --- |
-| `202` | Pedido aceito: `{ "id": "LOJA-000123", "status": "RECEBIDO" }` |
+|---|---|
+| `202` | pedido aceito |
 | `400` | JSON malformado |
-| `401` | Assinatura ausente, incorreta ou expirada |
-| `413` | Corpo acima de 256 KB |
-| `415` | Content-Type diferente de JSON |
-| `422` | Pedido inválido, com a lista `erros` de campo e mensagem |
+| `401` | assinatura ausente, errada ou com timestamp fora da tolerância |
+| `413` | corpo maior que 256 KB |
+| `415` | corpo que não é JSON |
+| `422` | pedido inválido; a resposta lista os campos com erro |
+
+Erros seguem o formato Problem Details (RFC 9457), igual ao Mini ERP.
 
 ## Testes
 
-```bash
+```powershell
 npm test
-npm run typecheck
 ```
 
-## Decisões de projeto
+## Decisões
 
-- [ADR 001: webhook assinado e validado antes de qualquer processamento](docs/adr/001-webhook-assinado-e-validado.md)
+- [ADR 001: assinatura e validação do webhook](docs/adr/001-webhook-assinado-e-validado.md)
 
-## Próximas etapas
+## Próximos passos
 
-1. Fila no RabbitMQ com retry, dead letter queue e idempotência.
-2. Worker que registra a venda na API do Mini ERP e atualiza o status do pedido.
-3. Métricas no Prometheus, painel no Grafana e painel de pedidos com falha.
-4. Docker Compose e CI no GitHub Actions.
+- fila no RabbitMQ com retry, dead letter queue e idempotência
+- worker que registra a venda no Mini ERP e atualiza o status do pedido
+- métricas com Prometheus e Grafana
+- Docker Compose e CI
 
 ## Licença
 
