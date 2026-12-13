@@ -8,7 +8,7 @@
     "node": ">=24"
   },
   "scripts": {
-    "dev": "tsx watch src/servidor.ts",
+    "dev": "tsx watch --env-file-if-exists=.env src/servidor.ts",
     "build": "tsc -p tsconfig.build.json",
     "start": "node dist/servidor.js",
     "typecheck": "tsc --noEmit",
