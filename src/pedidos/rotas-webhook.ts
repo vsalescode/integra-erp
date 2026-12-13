@@ -1,0 +1,90 @@
+import type { FastifyPluginAsync } from 'fastify';
+import { responderProblema } from '../http/problemas.js';
+import { CABECALHO_ASSINATURA, CABECALHO_TIMESTAMP, verificarAssinatura } from './assinatura.js';
+import { esquemaPedidoLoja } from './pedido.js';
+import type { PublicadorPedidos } from './publicador.js';
+
+export interface OpcoesRotasWebhook {
+  segredo: string;
+  toleranciaSegundos: number;
+  publicador: PublicadorPedidos;
+  relogio: () => Date;
+}
+
+const TAMANHO_MAXIMO_CORPO = 256 * 1024;
+
+function cabecalho(valor: string | string[] | undefined): string | undefined {
+  return Array.isArray(valor) ? valor[0] : valor;
+}
+
+export const rotasWebhook: FastifyPluginAsync<OpcoesRotasWebhook> = async (app, opcoes) => {
+  // Neste plugin o JSON chega como Buffer cru: a assinatura é calculada sobre os bytes exatos
+  // que a loja enviou, e só depois de conferida o corpo é interpretado.
+  app.removeAllContentTypeParsers();
+  app.addContentTypeParser('application/json', { parseAs: 'buffer', bodyLimit: TAMANHO_MAXIMO_CORPO }, (_req, corpo, pronto) =>
+    pronto(null, corpo),
+  );
+
+  app.post('/webhooks/loja/pedidos', async (requisicao, resposta) => {
+    const corpo = requisicao.body;
+    if (!Buffer.isBuffer(corpo)) {
+      return responderProblema(resposta, {
+        type: 'about:blank',
+        title: 'Corpo ausente',
+        status: 400,
+        detail: 'Envie o pedido em JSON com Content-Type application/json.',
+      });
+    }
+
+    const verificacao = verificarAssinatura({
+      segredo: opcoes.segredo,
+      assinatura: cabecalho(requisicao.headers[CABECALHO_ASSINATURA]),
+      timestamp: cabecalho(requisicao.headers[CABECALHO_TIMESTAMP]),
+      corpo,
+      agoraEmSegundos: Math.floor(opcoes.relogio().getTime() / 1000),
+      toleranciaSegundos: opcoes.toleranciaSegundos,
+    });
+    if (!verificacao.valida) {
+      requisicao.log.warn({ motivo: verificacao.motivo }, 'webhook recusado: assinatura inválida');
+      // O motivo exato fica só no log; quem chama recebe uma resposta genérica.
+      return responderProblema(resposta, {
+        type: 'about:blank',
+        title: 'Assinatura inválida',
+        status: 401,
+        detail: `Envie os cabeçalhos X-Loja-Timestamp e X-Loja-Assinatura (HMAC-SHA256 de "<timestamp>.<corpo>").`,
+      });
+    }
+
+    let json: unknown;
+    try {
+      json = JSON.parse(corpo.toString('utf8'));
+    } catch {
+      return responderProblema(resposta, {
+        type: 'about:blank',
+        title: 'JSON malformado',
+        status: 400,
+        detail: 'O corpo da requisição não é um JSON válido.',
+      });
+    }
+
+    const resultado = esquemaPedidoLoja.safeParse(json);
+    if (!resultado.success) {
+      return responderProblema(resposta, {
+        type: 'about:blank',
+        title: 'Pedido inválido',
+        status: 422,
+        detail: 'O pedido tem campos ausentes ou com valores inválidos.',
+        erros: resultado.error.issues.map((problema) => ({
+          campo: problema.path.join('.') || '(raiz)',
+          mensagem: problema.message,
+        })),
+      });
+    }
+
+    const pedido = resultado.data;
+    await opcoes.publicador.publicar({ pedido, recebidoEm: opcoes.relogio() });
+    requisicao.log.info({ pedidoId: pedido.id, loja: pedido.loja, itens: pedido.itens.length }, 'pedido recebido');
+
+    return resposta.status(202).send({ id: pedido.id, status: 'RECEBIDO' });
+  });
+};
