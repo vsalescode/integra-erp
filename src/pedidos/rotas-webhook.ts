@@ -2,12 +2,12 @@ import type { FastifyPluginAsync } from 'fastify';
 import { responderProblema } from '../http/problemas.js';
 import { CABECALHO_ASSINATURA, CABECALHO_TIMESTAMP, verificarAssinatura } from './assinatura.js';
 import { esquemaPedidoLoja } from './pedido.js';
-import type { PublicadorPedidos } from './publicador.js';
+import type { RecebimentoPedidos, ResultadoRecebimento } from './recebimento.js';
 
 export interface OpcoesRotasWebhook {
   segredo: string;
   toleranciaSegundos: number;
-  publicador: PublicadorPedidos;
+  recebimento: RecebimentoPedidos;
   relogio: () => Date;
 }
 
@@ -82,9 +82,35 @@ export const rotasWebhook: FastifyPluginAsync<OpcoesRotasWebhook> = async (app, 
     }
 
     const pedido = resultado.data;
-    await opcoes.publicador.publicar({ pedido, recebidoEm: opcoes.relogio() });
-    requisicao.log.info({ pedidoId: pedido.id, loja: pedido.loja, itens: pedido.itens.length }, 'pedido recebido');
+    let recebimento: ResultadoRecebimento;
+    try {
+      recebimento = await opcoes.recebimento.receber(pedido, opcoes.relogio());
+    } catch (erro) {
+      requisicao.log.error({ err: erro, pedidoId: pedido.id }, 'não foi possível registrar o pedido');
+      return responderProblema(resposta, {
+        type: 'about:blank',
+        title: 'Serviço indisponível',
+        status: 503,
+        detail: 'Não foi possível registrar o pedido agora. Tente de novo em instantes.',
+      });
+    }
 
-    return resposta.status(202).send({ id: pedido.id, status: 'RECEBIDO' });
+    const log = { pedidoId: pedido.id, loja: pedido.loja, itens: pedido.itens.length };
+    switch (recebimento.tipo) {
+      case 'novo':
+        requisicao.log.info(log, 'pedido recebido');
+        return resposta.status(202).send({ id: pedido.id, status: 'RECEBIDO' });
+      case 'repetido':
+        requisicao.log.info({ ...log, status: recebimento.status }, 'pedido repetido, nada a fazer');
+        return resposta.status(200).send({ id: pedido.id, status: recebimento.status });
+      case 'conflito':
+        requisicao.log.warn(log, 'pedido repetido com conteúdo diferente');
+        return responderProblema(resposta, {
+          type: 'about:blank',
+          title: 'Pedido já recebido',
+          status: 409,
+          detail: `O pedido ${pedido.id} já foi recebido com outro conteúdo.`,
+        });
+    }
   });
 };
