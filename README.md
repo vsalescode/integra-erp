@@ -4,6 +4,53 @@ Serviço em Node.js e TypeScript que recebe pedidos de uma loja virtual por webh
 
 A API recebe o pedido, confere a assinatura, valida, grava no PostgreSQL e publica no RabbitMQ. Um worker consome a fila, tenta de novo quando dá erro e manda para uma dead letter queue quando desiste. A chamada real ao Mini ERP ainda não está pronta: por enquanto o worker usa um ERP simulado que pode falhar de propósito.
 
+## Como funciona
+
+```mermaid
+flowchart LR
+    loja[Loja] -- POST assinado --> api[API]
+    api -- grava --> banco[(PostgreSQL)]
+    api -- publica --> fila[[pedidos.recebidos]]
+    fila --> worker[Worker]
+    worker -- chama --> erp[Mini ERP]
+    worker -- atualiza status --> banco
+    worker -- falhou, espera --> espera[[pedidos.espera.Nms]]
+    espera -- tempo acabou --> fila
+    worker -- desistiu --> dlq[[pedidos.falhos]]
+```
+
+1. A loja manda o pedido com a assinatura HMAC nos cabeçalhos.
+2. A API confere a assinatura e valida o pedido. Se algo estiver errado, responde com o erro e não grava nada.
+3. A API grava o pedido na tabela `pedido` com status `RECEBIDO`, publica no RabbitMQ e responde `202`. Se o mesmo pedido chegar de novo, ele não é gravado nem publicado outra vez.
+4. O worker pega o pedido da fila e manda para o ERP. Deu certo: status `PROCESSADO`.
+5. Se o ERP falhar, o worker coloca a mensagem numa fila de espera. Quando o tempo acaba, ela volta para a fila principal e o worker tenta de novo. Por padrão são até 4 tentativas, com esperas de 5 s, 30 s e 2 min entre elas (`ESPERAS_RETRY_MS`).
+6. Se falhar na última tentativa, ou se o erro não tiver como se resolver sozinho, a mensagem vai para `pedidos.falhos` e o pedido fica com status `FALHOU`, guardando o último erro.
+
+Status do pedido na tabela `pedido`:
+
+| Status | Significado |
+|---|---|
+| `RECEBIDO` | aceito pela API, esperando ou em processamento |
+| `PROCESSADO` | entregue ao ERP |
+| `FALHOU` | o worker desistiu; o erro fica em `ultimo_erro` e a mensagem em `pedidos.falhos` |
+
+Para consultar:
+
+```powershell
+docker compose exec postgres psql -U integra -d integra -c "select id_externo, status, tentativas, ultimo_erro from pedido"
+```
+
+### Código
+
+| Pasta | O que tem |
+|---|---|
+| `src/pedidos` | validação, assinatura, rota do webhook, gravação do pedido e processamento no worker |
+| `src/fila` | criação das filas, publicação com confirmação e consumidor com as novas tentativas |
+| `src/banco` | aplicação das migrações da pasta `migracoes` |
+| `src/servidor.ts` e `src/worker.ts` | ponto de entrada da API e do worker |
+| `scripts` | loja fake |
+| `test` | testes de unidade; `test/integracao` sobe PostgreSQL e RabbitMQ reais |
+
 ## Tecnologias
 
 Node.js 24+, TypeScript, Fastify, Zod, PostgreSQL, RabbitMQ, Pino, Jest e Testcontainers.
