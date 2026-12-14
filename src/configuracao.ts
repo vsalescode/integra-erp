@@ -1,0 +1,50 @@
+import { z } from 'zod';
+
+const listaDeEsperas = z
+  .string()
+  .regex(/^\d+(,\d+)*$/, 'use milissegundos separados por vírgula, ex.: 5000,30000,120000')
+  .transform((valor) => valor.split(',').map(Number));
+
+const esquemaConfiguracao = z.object({
+  PORTA: z.coerce.number().int().min(1).max(65535).default(3000),
+  NIVEL_LOG: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
+  SEGREDO_WEBHOOK_LOJA: z
+    .string({ error: 'SEGREDO_WEBHOOK_LOJA é obrigatório' })
+    .min(32, 'SEGREDO_WEBHOOK_LOJA precisa de pelo menos 32 caracteres'),
+  TOLERANCIA_ASSINATURA_SEGUNDOS: z.coerce.number().int().min(1).max(3600).default(300),
+  URL_BANCO: z.string({ error: 'URL_BANCO é obrigatória' }).startsWith('postgres'),
+  URL_RABBITMQ: z.string({ error: 'URL_RABBITMQ é obrigatória' }).startsWith('amqp'),
+  ESPERAS_RETRY_MS: listaDeEsperas.default([5000, 30000, 120000]),
+  PREFETCH_WORKER: z.coerce.number().int().min(1).max(1000).default(10),
+});
+
+export interface Configuracao {
+  porta: number;
+  nivelLog: z.infer<typeof esquemaConfiguracao>['NIVEL_LOG'];
+  segredoWebhookLoja: string;
+  toleranciaAssinaturaSegundos: number;
+  urlBanco: string;
+  urlRabbitmq: string;
+  esperasRetryMs: number[];
+  prefetchWorker: number;
+}
+
+/** Lê a configuração das variáveis de ambiente e falha logo na subida se faltar algo. */
+export function lerConfiguracao(ambiente: NodeJS.ProcessEnv = process.env): Configuracao {
+  const resultado = esquemaConfiguracao.safeParse(ambiente);
+  if (!resultado.success) {
+    const problemas = resultado.error.issues.map((problema) => `- ${problema.path.join('.')}: ${problema.message}`);
+    throw new Error(`Configuração inválida:\n${problemas.join('\n')}`);
+  }
+  const dados = resultado.data;
+  return {
+    porta: dados.PORTA,
+    nivelLog: dados.NIVEL_LOG,
+    segredoWebhookLoja: dados.SEGREDO_WEBHOOK_LOJA,
+    toleranciaAssinaturaSegundos: dados.TOLERANCIA_ASSINATURA_SEGUNDOS,
+    urlBanco: dados.URL_BANCO,
+    urlRabbitmq: dados.URL_RABBITMQ,
+    esperasRetryMs: dados.ESPERAS_RETRY_MS,
+    prefetchWorker: dados.PREFETCH_WORKER,
+  };
+}

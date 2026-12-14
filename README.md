@@ -1,5 +1,165 @@
 # Integra ERP
 
-Hub de integrações em Node.js e TypeScript que recebe pedidos de lojas virtuais e os entrega ao [Mini ERP](https://github.com/vsalescode/mini-erp).
+Serviço em Node.js e TypeScript que recebe pedidos de uma loja virtual por webhook e repassa para o [Mini ERP](https://github.com/vsalescode/mini-erp).
 
-Em construção.
+A API recebe o pedido, confere a assinatura, valida, grava no PostgreSQL e publica no RabbitMQ. Um worker consome a fila, tenta de novo quando dá erro e manda para uma dead letter queue quando desiste. A chamada real ao Mini ERP ainda não está pronta: por enquanto o worker usa um ERP simulado que pode falhar de propósito.
+
+## Como funciona
+
+```mermaid
+flowchart LR
+    loja[Loja] -- POST assinado --> api[API]
+    api -- grava --> banco[(PostgreSQL)]
+    api -- publica --> fila[[pedidos.recebidos]]
+    fila --> worker[Worker]
+    worker -- chama --> erp[Mini ERP]
+    worker -- atualiza status --> banco
+    worker -- falhou, espera --> espera[[pedidos.espera.Nms]]
+    espera -- tempo acabou --> fila
+    worker -- desistiu --> dlq[[pedidos.falhos]]
+```
+
+1. A loja manda o pedido com a assinatura HMAC nos cabeçalhos.
+2. A API confere a assinatura e valida o pedido. Se algo estiver errado, responde com o erro e não grava nada.
+3. A API grava o pedido na tabela `pedido` com status `RECEBIDO`, publica no RabbitMQ e responde `202`. Se o mesmo pedido chegar de novo, ele não é gravado nem publicado outra vez.
+4. O worker pega o pedido da fila e manda para o ERP. Deu certo: status `PROCESSADO`.
+5. Se o ERP falhar, o worker coloca a mensagem numa fila de espera. Quando o tempo acaba, ela volta para a fila principal e o worker tenta de novo. Por padrão são até 4 tentativas, com esperas de 5 s, 30 s e 2 min entre elas (`ESPERAS_RETRY_MS`).
+6. Se falhar na última tentativa, ou se o erro não tiver como se resolver sozinho, a mensagem vai para `pedidos.falhos` e o pedido fica com status `FALHOU`, guardando o último erro.
+
+Status do pedido na tabela `pedido`:
+
+| Status | Significado |
+|---|---|
+| `RECEBIDO` | aceito pela API, esperando ou em processamento |
+| `PROCESSADO` | entregue ao ERP |
+| `FALHOU` | o worker desistiu; o erro fica em `ultimo_erro` e a mensagem em `pedidos.falhos` |
+
+Para consultar:
+
+```powershell
+docker compose exec postgres psql -U integra -d integra -c "select id_externo, status, tentativas, ultimo_erro from pedido"
+```
+
+### Código
+
+| Pasta | O que tem |
+|---|---|
+| `src/pedidos` | validação, assinatura, rota do webhook, gravação do pedido e processamento no worker |
+| `src/fila` | criação das filas, publicação com confirmação e consumidor com as novas tentativas |
+| `src/banco` | aplicação das migrações da pasta `migracoes` |
+| `src/servidor.ts` e `src/worker.ts` | ponto de entrada da API e do worker |
+| `scripts` | loja fake |
+| `test` | testes de unidade; `test/integracao` sobe PostgreSQL e RabbitMQ reais |
+
+## Tecnologias
+
+Node.js 24+, TypeScript, Fastify, Zod, PostgreSQL, RabbitMQ, Pino, Jest e Testcontainers.
+
+## Rodando localmente
+
+Precisa de Node.js 24+ e Docker.
+
+```powershell
+npm install
+Copy-Item .env.example .env
+docker compose up -d
+npm run dev
+npm run dev:worker
+```
+
+Troque as senhas e o `SEGREDO_WEBHOOK_LOJA` no `.env` (o segredo precisa de pelo menos 32 caracteres). As migrações rodam sozinhas quando a API ou o worker sobem. O painel do RabbitMQ fica em `http://localhost:15672`.
+
+Para rodar a versão compilada: `npm run build`, `npm start` e `npm run start:worker`.
+
+Variáveis:
+
+- `PORTA`: padrão `3000`
+- `NIVEL_LOG`: padrão `info`
+- `SEGREDO_WEBHOOK_LOJA`: obrigatória, compartilhada com a loja
+- `TOLERANCIA_ASSINATURA_SEGUNDOS`: padrão `300`
+- `URL_BANCO` e `URL_RABBITMQ`: obrigatórias
+- `ESPERAS_RETRY_MS`: espera antes de cada nova tentativa, padrão `5000,30000,120000`
+- `PREFETCH_WORKER`: quantas mensagens o worker processa ao mesmo tempo, padrão `10`
+- `TAXA_FALHA_SIMULADA`: fração de pedidos em que o ERP simulado falha, padrão `0`
+
+## Uso
+
+O script `loja:enviar` faz o papel da loja e manda um pedido assinado, usando o segredo do `.env`:
+
+```powershell
+npm run loja:enviar
+npm run loja:enviar -- --id LOJA-1
+npm run loja:enviar -- --assinatura-errada
+```
+
+Para ver o retry e a DLQ funcionando, suba o worker com `TAXA_FALHA_SIMULADA=0.5` e `ESPERAS_RETRY_MS=1000,2000` e mande alguns pedidos. Os pedidos que falharem nas três tentativas ficam com status `FALHOU` na tabela `pedido` e a mensagem vai para a fila `pedidos.falhos`.
+
+### Webhook
+
+`POST /webhooks/loja/pedidos`
+
+| Cabeçalho | Valor |
+|---|---|
+| `Content-Type` | `application/json` |
+| `X-Loja-Timestamp` | horário do envio em segundos (Unix) |
+| `X-Loja-Assinatura` | `sha256=` + HMAC-SHA256 em hex de `<timestamp>.<corpo>` |
+
+```json
+{
+  "id": "LOJA-000123",
+  "loja": "loja-fake",
+  "criadoEm": "2026-12-13T10:00:00-03:00",
+  "cliente": { "nome": "Maria Souza", "email": "maria@example.com" },
+  "itens": [
+    { "sku": "CAMISETA-P", "quantidade": 2, "precoUnitario": "49.90" },
+    { "sku": "CANECA-01", "quantidade": 1, "precoUnitario": "35.00" }
+  ],
+  "total": "134.80"
+}
+```
+
+| Status | Quando |
+|---|---|
+| `202` | pedido novo aceito |
+| `200` | pedido já recebido antes, com o mesmo conteúdo; devolve o status atual |
+| `400` | JSON malformado |
+| `401` | assinatura ausente, errada ou com timestamp fora da tolerância |
+| `409` | mesmo id já recebido com outro conteúdo |
+| `413` | corpo maior que 256 KB |
+| `415` | corpo que não é JSON |
+| `422` | pedido inválido; a resposta lista os campos com erro |
+| `503` | não conseguiu gravar ou publicar; a loja deve reenviar |
+
+Erros seguem o formato Problem Details (RFC 9457), igual ao Mini ERP.
+
+### Filas
+
+| Fila | Para que serve |
+|---|---|
+| `pedidos.recebidos` | pedidos esperando o worker |
+| `pedidos.espera.<n>ms` | pedidos esperando a próxima tentativa; quando o tempo acaba, voltam para `pedidos.recebidos` |
+| `pedidos.falhos` | dead letter queue, com o erro e o número de tentativas nos cabeçalhos |
+
+## Testes
+
+```powershell
+npm test
+npm run test:unidade
+```
+
+`npm test` roda também os testes de integração, que sobem PostgreSQL e RabbitMQ em containers com Testcontainers, então o Docker precisa estar rodando. `npm run test:unidade` roda só os testes que não precisam dele.
+
+## Decisões
+
+- [ADR 001: assinatura e validação do webhook](docs/adr/001-webhook-assinado-e-validado.md)
+- [ADR 002: fila com novas tentativas, DLQ e idempotência](docs/adr/002-fila-com-retry-dlq-e-idempotencia.md)
+
+## Próximos passos
+
+- worker que registra a venda no Mini ERP e atualiza o status do pedido
+- métricas com Prometheus e Grafana e painel de pedidos com falha
+- Dockerfile da API e do worker e CI
+
+## Licença
+
+MIT

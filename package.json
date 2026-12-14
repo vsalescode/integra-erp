@@ -1,0 +1,42 @@
+{
+  "name": "integra-erp",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Hub de integrações que recebe pedidos de lojas virtuais e os entrega ao Mini ERP",
+  "license": "MIT",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "tsx watch --env-file-if-exists=.env src/servidor.ts",
+    "dev:worker": "tsx watch --env-file-if-exists=.env src/worker.ts",
+    "build": "tsc -p tsconfig.build.json",
+    "start": "node dist/servidor.js",
+    "start:worker": "node dist/worker.js",
+    "typecheck": "tsc --noEmit",
+    "test": "jest",
+    "test:unidade": "jest --testPathIgnorePatterns=integracao",
+    "loja:enviar": "tsx --env-file-if-exists=.env scripts/loja-fake.ts"
+  },
+  "dependencies": {
+    "amqplib": "^2.4.4",
+    "fastify": "^5.12.9",
+    "pg": "^8.23.1",
+    "pino": "^10.4.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@testcontainers/postgresql": "^12.2.2",
+    "@testcontainers/rabbitmq": "^12.2.2",
+    "@types/amqplib": "^0.10.8",
+    "@types/jest": "^30.0.0",
+    "@types/node": "^26.6.12",
+    "@types/pg": "^8.23.1",
+    "jest": "^30.5.2",
+    "pino-pretty": "^13.2.0",
+    "testcontainers": "^12.2.2",
+    "ts-jest": "^29.4.15",
+    "tsx": "^4.23.16",
+    "typescript": "~6.0"
+  }
+}
