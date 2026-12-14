@@ -182,7 +182,7 @@ Erros seguem o formato Problem Details (RFC 9457), igual ao Mini ERP.
 
 ### Painel de pedidos
 
-![Painel de pedidos com falha](docs/imagens/painel-pedidos.jpg)
+![Painel de pedidos com falha](docs/imagens/painel-pedidos.png)
 
 Lista os pedidos por status, com o último erro. O botão Reprocessar volta o pedido para `RECEBIDO`, zera as tentativas e publica de novo na fila. A página usa estas rotas, que exigem `Authorization: Bearer <TOKEN_ADMIN>`:
 
@@ -193,7 +193,7 @@ Lista os pedidos por status, com o último erro. O botão Reprocessar volta o pe
 
 ### Métricas
 
-![Dashboard do Grafana](docs/imagens/grafana.jpg)
+![Dashboard do Grafana](docs/imagens/grafana.png)
 
 A API expõe `GET /metricas` e o worker expõe `/metricas` na porta `9464`. O Prometheus lê os dois a cada 10 segundos e o Grafana já sobe com o dashboard "Integra ERP".
 
