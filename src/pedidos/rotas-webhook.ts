@@ -1,4 +1,5 @@
 import type { FastifyPluginAsync } from 'fastify';
+import type { MetricasWebhook } from '../metricas.js';
 import { responderProblema } from '../http/problemas.js';
 import { CABECALHO_ASSINATURA, CABECALHO_TIMESTAMP, verificarAssinatura } from './assinatura.js';
 import { esquemaPedidoLoja } from './pedido.js';
@@ -8,6 +9,7 @@ export interface OpcoesRotasWebhook {
   segredo: string;
   toleranciaSegundos: number;
   recebimento: RecebimentoPedidos;
+  metricas: MetricasWebhook;
   relogio: () => Date;
 }
 
@@ -28,6 +30,7 @@ export const rotasWebhook: FastifyPluginAsync<OpcoesRotasWebhook> = async (app, 
   app.post('/webhooks/loja/pedidos', async (requisicao, resposta) => {
     const corpo = requisicao.body;
     if (!Buffer.isBuffer(corpo)) {
+      opcoes.metricas.pedidoRecebido('invalido');
       return responderProblema(resposta, {
         type: 'about:blank',
         title: 'Corpo ausente',
@@ -47,6 +50,7 @@ export const rotasWebhook: FastifyPluginAsync<OpcoesRotasWebhook> = async (app, 
     if (!verificacao.valida) {
       requisicao.log.warn({ motivo: verificacao.motivo }, 'webhook recusado: assinatura inválida');
       // O motivo exato fica só no log; quem chama recebe uma resposta genérica.
+      opcoes.metricas.pedidoRecebido('assinatura_invalida');
       return responderProblema(resposta, {
         type: 'about:blank',
         title: 'Assinatura inválida',
@@ -59,6 +63,7 @@ export const rotasWebhook: FastifyPluginAsync<OpcoesRotasWebhook> = async (app, 
     try {
       json = JSON.parse(corpo.toString('utf8'));
     } catch {
+      opcoes.metricas.pedidoRecebido('invalido');
       return responderProblema(resposta, {
         type: 'about:blank',
         title: 'JSON malformado',
@@ -69,6 +74,7 @@ export const rotasWebhook: FastifyPluginAsync<OpcoesRotasWebhook> = async (app, 
 
     const resultado = esquemaPedidoLoja.safeParse(json);
     if (!resultado.success) {
+      opcoes.metricas.pedidoRecebido('invalido');
       return responderProblema(resposta, {
         type: 'about:blank',
         title: 'Pedido inválido',
@@ -87,6 +93,7 @@ export const rotasWebhook: FastifyPluginAsync<OpcoesRotasWebhook> = async (app, 
       recebimento = await opcoes.recebimento.receber(pedido, opcoes.relogio());
     } catch (erro) {
       requisicao.log.error({ err: erro, pedidoId: pedido.id }, 'não foi possível registrar o pedido');
+      opcoes.metricas.pedidoRecebido('erro');
       return responderProblema(resposta, {
         type: 'about:blank',
         title: 'Serviço indisponível',
@@ -98,13 +105,16 @@ export const rotasWebhook: FastifyPluginAsync<OpcoesRotasWebhook> = async (app, 
     const log = { pedidoId: pedido.id, loja: pedido.loja, itens: pedido.itens.length };
     switch (recebimento.tipo) {
       case 'novo':
+        opcoes.metricas.pedidoRecebido('novo');
         requisicao.log.info(log, 'pedido recebido');
         return resposta.status(202).send({ id: pedido.id, status: 'RECEBIDO' });
       case 'repetido':
+        opcoes.metricas.pedidoRecebido('repetido');
         requisicao.log.info({ ...log, status: recebimento.status }, 'pedido repetido, nada a fazer');
         return resposta.status(200).send({ id: pedido.id, status: recebimento.status });
       case 'conflito':
         requisicao.log.warn(log, 'pedido repetido com conteúdo diferente');
+        opcoes.metricas.pedidoRecebido('conflito');
         return responderProblema(resposta, {
           type: 'about:blank',
           title: 'Pedido já recebido',

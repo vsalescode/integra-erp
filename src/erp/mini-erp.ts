@@ -1,4 +1,5 @@
 import { ErroDefinitivo } from '../fila/consumidor.js';
+import { SEM_METRICAS, type MetricasErp, type OperacaoErp } from '../metricas.js';
 import type { MensagemPedido } from '../pedidos/mensagem.js';
 import type { IntegracaoErp, VendaRegistrada } from './integracao.js';
 
@@ -9,6 +10,7 @@ export interface OpcoesMiniErp {
   cacheSkuMs?: number;
   fetch?: typeof fetch;
   agora?: () => number;
+  metricas?: MetricasErp;
 }
 
 interface PaginaProdutos {
@@ -38,23 +40,27 @@ export class IntegracaoMiniErp implements IntegracaoErp {
   private readonly fetch: typeof fetch;
   private readonly agora: () => number;
   private readonly cacheSkuMs: number;
+  private readonly metricas: MetricasErp;
 
   constructor(private readonly opcoes: OpcoesMiniErp) {
     this.fetch = opcoes.fetch ?? fetch;
     this.agora = opcoes.agora ?? Date.now;
     this.cacheSkuMs = opcoes.cacheSkuMs ?? 5 * 60_000;
+    this.metricas = opcoes.metricas ?? SEM_METRICAS;
   }
 
   async enviar(mensagem: MensagemPedido): Promise<VendaRegistrada> {
-    const itens = [];
+    const itens: { identificadorProduto: string; quantidade: number }[] = [];
     for (const item of mensagem.pedido.itens) {
       itens.push({ identificadorProduto: await this.produtoDoSku(item.sku), quantidade: item.quantidade });
     }
 
-    const venda = await this.chamar<Venda>('POST', '/api/vendas', {
-      corpo: { itens },
-      cabecalhos: { 'Idempotency-Key': `${mensagem.loja}:${mensagem.id}` },
-    });
+    const venda = await this.medir('registrar_venda', () =>
+      this.chamar<Venda>('POST', '/api/vendas', {
+        corpo: { itens },
+        cabecalhos: { 'Idempotency-Key': `${mensagem.loja}:${mensagem.id}` },
+      }),
+    );
     return { idVenda: venda.identificador, totalCentavos: Math.round(venda.total * 100) };
   }
 
@@ -64,7 +70,9 @@ export class IntegracaoMiniErp implements IntegracaoErp {
       return guardado.identificador;
     }
 
-    const pagina = await this.chamar<PaginaProdutos>('GET', `/api/produtos?sku=${encodeURIComponent(sku)}&tamanho=1`);
+    const pagina = await this.medir('buscar_produto', () =>
+      this.chamar<PaginaProdutos>('GET', `/api/produtos?sku=${encodeURIComponent(sku)}&tamanho=1`),
+    );
     const produto = pagina.conteudo.find((candidato) => candidato.sku === sku);
     if (!produto) {
       throw new ErroDefinitivo(`SKU ${sku} não existe no Mini ERP`);
@@ -74,6 +82,19 @@ export class IntegracaoMiniErp implements IntegracaoErp {
     }
     this.cacheSku.set(sku, { identificador: produto.identificador, expiraEm: this.agora() + this.cacheSkuMs });
     return produto.identificador;
+  }
+
+  private async medir<T>(operacao: OperacaoErp, chamada: () => Promise<T>): Promise<T> {
+    const inicio = performance.now();
+    try {
+      const resultado = await chamada();
+      this.metricas.chamadaErp(operacao, 'sucesso', (performance.now() - inicio) / 1000);
+      return resultado;
+    } catch (erro) {
+      const tipo = erro instanceof ErroDefinitivo ? 'erro_definitivo' : 'erro_temporario';
+      this.metricas.chamadaErp(operacao, tipo, (performance.now() - inicio) / 1000);
+      throw erro;
+    }
   }
 
   private async chamar<T>(

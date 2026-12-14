@@ -14,6 +14,8 @@ describe('lerConfiguracao', () => {
       prefetchWorker: 10,
       urlMiniErp: undefined,
       timeoutMiniErpMs: 5000,
+      tokenAdmin: undefined,
+      portaMetricasWorker: 9464,
     });
   });
 

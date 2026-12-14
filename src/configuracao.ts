@@ -18,6 +18,8 @@ const esquemaConfiguracao = z.object({
   PREFETCH_WORKER: z.coerce.number().int().min(1).max(1000).default(10),
   URL_MINI_ERP: z.url().optional(),
   TIMEOUT_MINI_ERP_MS: z.coerce.number().int().min(100).max(60_000).default(5000),
+  TOKEN_ADMIN: z.string().min(32, 'TOKEN_ADMIN precisa de pelo menos 32 caracteres').optional(),
+  PORTA_METRICAS_WORKER: z.coerce.number().int().min(1).max(65535).default(9464),
 });
 
 export interface Configuracao {
@@ -32,6 +34,9 @@ export interface Configuracao {
   /** Sem URL, o worker usa o ERP simulado. */
   urlMiniErp: string | undefined;
   timeoutMiniErpMs: number;
+  /** Sem token, o painel de pedidos fica desligado. */
+  tokenAdmin: string | undefined;
+  portaMetricasWorker: number;
 }
 
 /** Lê a configuração das variáveis de ambiente e falha logo na subida se faltar algo. */
@@ -53,5 +58,7 @@ export function lerConfiguracao(ambiente: NodeJS.ProcessEnv = process.env): Conf
     prefetchWorker: dados.PREFETCH_WORKER,
     urlMiniErp: dados.URL_MINI_ERP,
     timeoutMiniErpMs: dados.TIMEOUT_MINI_ERP_MS,
+    tokenAdmin: dados.TOKEN_ADMIN,
+    portaMetricasWorker: dados.PORTA_METRICAS_WORKER,
   };
 }

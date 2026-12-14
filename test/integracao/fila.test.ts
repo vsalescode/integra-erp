@@ -6,6 +6,7 @@ import type { MensagemPedido } from '../../src/pedidos/mensagem.js';
 import type { IntegracaoErp, VendaRegistrada } from '../../src/erp/integracao.js';
 import { ProcessamentoPedidos } from '../../src/pedidos/processamento.js';
 import { RecebimentoComBanco } from '../../src/pedidos/recebimento.js';
+import { GestaoPedidosComBanco } from '../../src/pedidos/gestao.js';
 import { pedidoExemplo } from '../../scripts/pedido-exemplo.js';
 import { esperarAte, subirInfra, type Infra } from './infra.js';
 
@@ -153,6 +154,28 @@ describe('worker', () => {
     expect(await esperarStatus('DEFINITIVO-1', 'FALHOU')).toMatchObject({ tentativas: 1 });
     await pegarDaDlq('DEFINITIVO-1');
     expect(erp.chamadas.get('DEFINITIVO-1')).toBe(1);
+  });
+
+  it('pedido com falha volta para a fila pelo reprocessamento e é processado', async () => {
+    const gestao = new GestaoPedidosComBanco(infra.pool, new PublicadorRabbitmq(infra.canal));
+    erp.roteiro('REPROCESSAR-1', ['definitivo', 'ok']);
+    await recebimento.receber(pedidoExemplo({ id: 'REPROCESSAR-1' }), new Date());
+    await esperarStatus('REPROCESSAR-1', 'FALHOU');
+
+    const falhos = await gestao.listar({ status: 'FALHOU', pagina: 0, tamanho: 100 });
+    expect(falhos.conteudo.map((pedido) => pedido.id)).toContain('REPROCESSAR-1');
+    expect(falhos.conteudo.find((pedido) => pedido.id === 'REPROCESSAR-1')).toMatchObject({
+      total: '134.80',
+      ultimoErro: 'SKU não existe no ERP',
+    });
+
+    // dois cliques seguidos: só o primeiro reenvia
+    expect(await gestao.reprocessar('loja-fake', 'REPROCESSAR-1')).toBe('reenviado');
+    expect(await gestao.reprocessar('loja-fake', 'REPROCESSAR-1')).toBe('nao_falhou');
+    expect(await gestao.reprocessar('loja-fake', 'NAO-EXISTE')).toBe('nao_encontrado');
+
+    expect(await esperarStatus('REPROCESSAR-1', 'PROCESSADO')).toMatchObject({ tentativas: 1, ultimo_erro: null });
+    expect(erp.chamadas.get('REPROCESSAR-1')).toBe(2);
   });
 
   it('mensagem entregue de novo depois de processada não chama o ERP outra vez', async () => {
