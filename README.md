@@ -2,7 +2,7 @@
 
 Serviço em Node.js e TypeScript que recebe pedidos de uma loja virtual por webhook e repassa para o [Mini ERP](https://github.com/vsalescode/mini-erp).
 
-A API recebe o pedido, confere a assinatura, valida, grava no PostgreSQL e publica no RabbitMQ. Um worker consome a fila, tenta de novo quando dá erro e manda para uma dead letter queue quando desiste. A chamada real ao Mini ERP ainda não está pronta: por enquanto o worker usa um ERP simulado que pode falhar de propósito.
+A API recebe o pedido, confere a assinatura, valida, grava no PostgreSQL e publica no RabbitMQ. Um worker consome a fila e registra o pedido como venda no Mini ERP, que baixa o estoque. Quando o ERP falha, o worker tenta de novo e, se não der, manda para uma dead letter queue.
 
 ## Como funciona
 
@@ -22,7 +22,7 @@ flowchart LR
 1. A loja manda o pedido com a assinatura HMAC nos cabeçalhos.
 2. A API confere a assinatura e valida o pedido. Se algo estiver errado, responde com o erro e não grava nada.
 3. A API grava o pedido na tabela `pedido` com status `RECEBIDO`, publica no RabbitMQ e responde `202`. Se o mesmo pedido chegar de novo, ele não é gravado nem publicado outra vez.
-4. O worker pega o pedido da fila e manda para o ERP. Deu certo: status `PROCESSADO`.
+4. O worker pega o pedido da fila, troca cada SKU pelo identificador do produto no Mini ERP (`GET /api/produtos?sku=`) e registra a venda (`POST /api/vendas`) com `Idempotency-Key: <loja>:<id>`. Deu certo: status `PROCESSADO`, com o id e o total da venda no ERP.
 5. Se o ERP falhar, o worker coloca a mensagem numa fila de espera. Quando o tempo acaba, ela volta para a fila principal e o worker tenta de novo. Por padrão são até 4 tentativas, com esperas de 5 s, 30 s e 2 min entre elas (`ESPERAS_RETRY_MS`).
 6. Se falhar na última tentativa, ou se o erro não tiver como se resolver sozinho, a mensagem vai para `pedidos.falhos` e o pedido fica com status `FALHOU`, guardando o último erro.
 
@@ -31,7 +31,7 @@ Status do pedido na tabela `pedido`:
 | Status | Significado |
 |---|---|
 | `RECEBIDO` | aceito pela API, esperando ou em processamento |
-| `PROCESSADO` | entregue ao ERP |
+| `PROCESSADO` | venda registrada no Mini ERP; o id fica em `id_venda_erp` e o total calculado por ele em `total_erp` |
 | `FALHOU` | o worker desistiu; o erro fica em `ultimo_erro` e a mensagem em `pedidos.falhos` |
 
 Para consultar:
@@ -44,6 +44,7 @@ docker compose exec postgres psql -U integra -d integra -c "select id_externo, s
 
 | Pasta | O que tem |
 |---|---|
+| `src/erp` | cliente HTTP do Mini ERP e ERP simulado |
 | `src/pedidos` | validação, assinatura, rota do webhook, gravação do pedido e processamento no worker |
 | `src/fila` | criação das filas, publicação com confirmação e consumidor com as novas tentativas |
 | `src/banco` | aplicação das migrações da pasta `migracoes` |
@@ -80,7 +81,9 @@ Variáveis:
 - `URL_BANCO` e `URL_RABBITMQ`: obrigatórias
 - `ESPERAS_RETRY_MS`: espera antes de cada nova tentativa, padrão `5000,30000,120000`
 - `PREFETCH_WORKER`: quantas mensagens o worker processa ao mesmo tempo, padrão `10`
-- `TAXA_FALHA_SIMULADA`: fração de pedidos em que o ERP simulado falha, padrão `0`
+- `URL_MINI_ERP`: endereço do Mini ERP, por exemplo `http://localhost:8080`; sem ela o worker usa um ERP simulado
+- `TIMEOUT_MINI_ERP_MS`: tempo máximo de cada chamada ao Mini ERP, padrão `5000`
+- `TAXA_FALHA_SIMULADA`: só com o ERP simulado, fração de pedidos em que ele falha, padrão `0`
 
 ## Uso
 
@@ -92,7 +95,22 @@ npm run loja:enviar -- --id LOJA-1
 npm run loja:enviar -- --assinatura-errada
 ```
 
-Para ver o retry e a DLQ funcionando, suba o worker com `TAXA_FALHA_SIMULADA=0.5` e `ESPERAS_RETRY_MS=1000,2000` e mande alguns pedidos. Os pedidos que falharem nas três tentativas ficam com status `FALHOU` na tabela `pedido` e a mensagem vai para a fila `pedidos.falhos`.
+### Com o Mini ERP
+
+Suba o [Mini ERP](https://github.com/vsalescode/mini-erp) na porta 8080, cadastre os produtos `CAMISETA-P` e `CANECA-01` com estoque e defina `URL_MINI_ERP=http://localhost:8080` no `.env`. Cada pedido da loja fake vira uma venda lá.
+
+Como o worker trata as respostas do Mini ERP:
+
+| Resposta | O que acontece |
+|---|---|
+| `201` | venda registrada, pedido `PROCESSADO` |
+| sem resposta, timeout, `5xx`, `408` ou `429` | nova tentativa depois da espera |
+| SKU não encontrado ou produto inativo | `FALHOU` na hora |
+| `409` estoque insuficiente, `422` ou `400` | `FALHOU` na hora; repetir daria o mesmo erro |
+
+### Sem o Mini ERP
+
+Sem `URL_MINI_ERP`, o worker usa um ERP simulado. Para ver o retry e a DLQ funcionando, suba o worker com `TAXA_FALHA_SIMULADA=0.5` e `ESPERAS_RETRY_MS=1000,2000` e mande alguns pedidos. Os pedidos que falharem nas três tentativas ficam com status `FALHOU` na tabela `pedido` e a mensagem vai para a fila `pedidos.falhos`.
 
 ### Webhook
 
@@ -153,10 +171,10 @@ npm run test:unidade
 
 - [ADR 001: assinatura e validação do webhook](docs/adr/001-webhook-assinado-e-validado.md)
 - [ADR 002: fila com novas tentativas, DLQ e idempotência](docs/adr/002-fila-com-retry-dlq-e-idempotencia.md)
+- [ADR 003: integração com o Mini ERP](docs/adr/003-integracao-com-o-mini-erp.md)
 
 ## Próximos passos
 
-- worker que registra a venda no Mini ERP e atualiza o status do pedido
 - métricas com Prometheus e Grafana e painel de pedidos com falha
 - Dockerfile da API e do worker e CI
 

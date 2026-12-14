@@ -16,6 +16,8 @@ const esquemaConfiguracao = z.object({
   URL_RABBITMQ: z.string({ error: 'URL_RABBITMQ é obrigatória' }).startsWith('amqp'),
   ESPERAS_RETRY_MS: listaDeEsperas.default([5000, 30000, 120000]),
   PREFETCH_WORKER: z.coerce.number().int().min(1).max(1000).default(10),
+  URL_MINI_ERP: z.url().optional(),
+  TIMEOUT_MINI_ERP_MS: z.coerce.number().int().min(100).max(60_000).default(5000),
 });
 
 export interface Configuracao {
@@ -27,6 +29,9 @@ export interface Configuracao {
   urlRabbitmq: string;
   esperasRetryMs: number[];
   prefetchWorker: number;
+  /** Sem URL, o worker usa o ERP simulado. */
+  urlMiniErp: string | undefined;
+  timeoutMiniErpMs: number;
 }
 
 /** Lê a configuração das variáveis de ambiente e falha logo na subida se faltar algo. */
@@ -46,5 +51,7 @@ export function lerConfiguracao(ambiente: NodeJS.ProcessEnv = process.env): Conf
     urlRabbitmq: dados.URL_RABBITMQ,
     esperasRetryMs: dados.ESPERAS_RETRY_MS,
     prefetchWorker: dados.PREFETCH_WORKER,
+    urlMiniErp: dados.URL_MINI_ERP,
+    timeoutMiniErpMs: dados.TIMEOUT_MINI_ERP_MS,
   };
 }
