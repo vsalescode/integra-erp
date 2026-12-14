@@ -29,6 +29,28 @@ services:
       interval: 10s
       retries: 10
 
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./observabilidade/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  grafana:
+    image: grafana/grafana:13.3.3
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${SENHA_GRAFANA:?defina SENHA_GRAFANA no .env}
+    ports:
+      - "3001:3000"
+    volumes:
+      - ./observabilidade/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observabilidade/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on:
+      - prometheus
+
 volumes:
   dados-postgres:
   dados-rabbitmq:

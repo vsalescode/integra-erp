@@ -1,0 +1,7 @@
+apiVersion: 1
+providers:
+  - name: integra
+    folder: Integra ERP
+    type: file
+    options:
+      path: /var/lib/grafana/dashboards
