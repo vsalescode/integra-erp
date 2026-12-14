@@ -25,6 +25,12 @@ describe('lerConfiguracao', () => {
     expect(configuracao.esperasRetryMs).toEqual([100, 200]);
   });
 
+  it('trata variável vazia como não definida', () => {
+    const configuracao = lerConfiguracao({ ...AMBIENTE_TESTE, TOKEN_ADMIN: '', URL_MINI_ERP: '' });
+    expect(configuracao.tokenAdmin).toBeUndefined();
+    expect(configuracao.urlMiniErp).toBeUndefined();
+  });
+
   it('falha logo quando falta algo obrigatório', () => {
     expect(() => lerConfiguracao({})).toThrow(/SEGREDO_WEBHOOK_LOJA[\s\S]*URL_BANCO[\s\S]*URL_RABBITMQ/);
     expect(() => lerConfiguracao({ ...AMBIENTE_TESTE, SEGREDO_WEBHOOK_LOJA: 'curto' })).toThrow(/32 caracteres/);

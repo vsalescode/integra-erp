@@ -29,12 +29,48 @@ services:
       interval: 10s
       retries: 10
 
+  # API e worker em containers: docker compose --profile app up -d --build
+  api:
+    profiles: [app]
+    build: .
+    image: integra-erp
+    command: ["node", "dist/servidor.js"]
+    environment: &ambiente-app
+      NIVEL_LOG: ${NIVEL_LOG:-info}
+      SEGREDO_WEBHOOK_LOJA: ${SEGREDO_WEBHOOK_LOJA:?defina SEGREDO_WEBHOOK_LOJA no .env}
+      TOKEN_ADMIN: ${TOKEN_ADMIN:-}
+      URL_BANCO: postgres://integra:${SENHA_BANCO}@postgres:5432/integra
+      URL_RABBITMQ: amqp://integra:${SENHA_RABBITMQ}@rabbitmq:5672
+      ESPERAS_RETRY_MS: ${ESPERAS_RETRY_MS:-5000,30000,120000}
+      URL_MINI_ERP: ${URL_MINI_ERP_DOCKER:-}
+      TAXA_FALHA_SIMULADA: ${TAXA_FALHA_SIMULADA:-0}
+    ports:
+      - "3000:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    restart: unless-stopped
+
+  worker:
+    profiles: [app]
+    image: integra-erp
+    command: ["node", "dist/worker.js"]
+    environment: *ambiente-app
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      api:
+        condition: service_started
+    restart: unless-stopped
+
   prometheus:
     image: prom/prometheus:v3.17.0
     ports:
       - "9090:9090"
     volumes:
-      - ./observabilidade/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./observabilidade/prometheus-${ALVOS_PROMETHEUS:-docker}.yml:/etc/prometheus/prometheus.yml:ro
     extra_hosts:
       - "host.docker.internal:host-gateway"
 

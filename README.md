@@ -1,5 +1,7 @@
 # Integra ERP
 
+[![CI](https://github.com/vsalescode/integra-erp/actions/workflows/ci.yml/badge.svg)](https://github.com/vsalescode/integra-erp/actions/workflows/ci.yml)
+
 Serviço em Node.js e TypeScript que recebe pedidos de uma loja virtual por webhook e repassa para o [Mini ERP](https://github.com/vsalescode/mini-erp).
 
 A API recebe o pedido, confere a assinatura, valida, grava no PostgreSQL e publica no RabbitMQ. Um worker consome a fila e registra o pedido como venda no Mini ERP, que baixa o estoque. Quando o ERP falha, o worker tenta de novo e, se não der, manda para uma dead letter queue.
@@ -62,17 +64,29 @@ Node.js 24+, TypeScript, Fastify, Zod, PostgreSQL, RabbitMQ, Prometheus, Grafana
 
 ## Rodando localmente
 
-Precisa de Node.js 24+ e Docker.
+Crie o `.env` e troque as senhas, o `SEGREDO_WEBHOOK_LOJA` e o `TOKEN_ADMIN` (os dois com pelo menos 32 caracteres):
+
+```powershell
+Copy-Item .env.example .env
+```
+
+Tudo no Docker, só precisa do Docker:
+
+```powershell
+docker compose --profile app up -d --build
+```
+
+Ou a API e o worker fora do Docker, para desenvolver (precisa de Node.js 24+ e de `ALVOS_PROMETHEUS=local` no `.env`):
 
 ```powershell
 npm install
-Copy-Item .env.example .env
 docker compose up -d
 npm run dev
 npm run dev:worker
 ```
 
-Troque as senhas e o `SEGREDO_WEBHOOK_LOJA` no `.env` (o segredo precisa de pelo menos 32 caracteres). As migrações rodam sozinhas quando a API ou o worker sobem. 
+As migrações rodam sozinhas quando a API ou o worker sobem. A API e o worker usam a mesma imagem, definida no `Dockerfile`; muda só o comando.
+
 
 | Endereço | O que é |
 |---|---|
@@ -98,6 +112,8 @@ Variáveis:
 - `TOKEN_ADMIN`: token do painel de pedidos, mínimo de 32 caracteres; sem ele o painel fica desligado
 - `PORTA_METRICAS_WORKER`: porta do `/metricas` do worker, padrão `9464`
 - `SENHA_BANCO`, `SENHA_RABBITMQ` e `SENHA_GRAFANA`: usadas pelo Docker Compose
+- `URL_MINI_ERP_DOCKER`: endereço do Mini ERP visto de dentro do container, por exemplo `http://host.docker.internal:8080`
+- `ALVOS_PROMETHEUS`: `docker` ou `local`, onde o Prometheus procura a API e o worker
 
 ## Uso
 
@@ -207,6 +223,8 @@ npm test
 npm run test:unidade
 ```
 
+O GitHub Actions roda os tipos, todos os testes e o build da imagem Docker a cada push e pull request.
+
 `npm test` roda também os testes de integração, que sobem PostgreSQL e RabbitMQ em containers com Testcontainers, então o Docker precisa estar rodando. `npm run test:unidade` roda só os testes que não precisam dele.
 
 ## Decisões
@@ -218,7 +236,8 @@ npm run test:unidade
 
 ## Próximos passos
 
-- Dockerfile da API e do worker e CI
+- levar o recebimento do webhook para AWS Lambda
+- assistente que responde perguntas sobre os pedidos com RAG
 
 ## Licença
 
