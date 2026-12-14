@@ -25,6 +25,7 @@ flowchart LR
 4. O worker pega o pedido da fila, troca cada SKU pelo identificador do produto no Mini ERP (`GET /api/produtos?sku=`) e registra a venda (`POST /api/vendas`) com `Idempotency-Key: <loja>:<id>`. Deu certo: status `PROCESSADO`, com o id e o total da venda no ERP.
 5. Se o ERP falhar, o worker coloca a mensagem numa fila de espera. Quando o tempo acaba, ela volta para a fila principal e o worker tenta de novo. Por padrão são até 4 tentativas, com esperas de 5 s, 30 s e 2 min entre elas (`ESPERAS_RETRY_MS`).
 6. Se falhar na última tentativa, ou se o erro não tiver como se resolver sozinho, a mensagem vai para `pedidos.falhos` e o pedido fica com status `FALHOU`, guardando o último erro.
+7. Pelo painel em `/painel` dá para ver os pedidos com falha e mandar de novo para a fila depois de resolver o problema (repor estoque, cadastrar o SKU).
 
 Status do pedido na tabela `pedido`:
 
@@ -48,13 +49,16 @@ docker compose exec postgres psql -U integra -d integra -c "select id_externo, s
 | `src/pedidos` | validação, assinatura, rota do webhook, gravação do pedido e processamento no worker |
 | `src/fila` | criação das filas, publicação com confirmação e consumidor com as novas tentativas |
 | `src/banco` | aplicação das migrações da pasta `migracoes` |
+| `src/painel` e `painel` | rotas do painel de pedidos e a página |
+| `src/metricas.ts` | métricas do Prometheus da API e do worker |
+| `observabilidade` | configuração do Prometheus e do Grafana, com o dashboard |
 | `src/servidor.ts` e `src/worker.ts` | ponto de entrada da API e do worker |
 | `scripts` | loja fake |
 | `test` | testes de unidade; `test/integracao` sobe PostgreSQL e RabbitMQ reais |
 
 ## Tecnologias
 
-Node.js 24+, TypeScript, Fastify, Zod, PostgreSQL, RabbitMQ, Pino, Jest e Testcontainers.
+Node.js 24+, TypeScript, Fastify, Zod, PostgreSQL, RabbitMQ, Prometheus, Grafana, Pino, Jest e Testcontainers.
 
 ## Rodando localmente
 
@@ -68,7 +72,14 @@ npm run dev
 npm run dev:worker
 ```
 
-Troque as senhas e o `SEGREDO_WEBHOOK_LOJA` no `.env` (o segredo precisa de pelo menos 32 caracteres). As migrações rodam sozinhas quando a API ou o worker sobem. O painel do RabbitMQ fica em `http://localhost:15672`.
+Troque as senhas e o `SEGREDO_WEBHOOK_LOJA` no `.env` (o segredo precisa de pelo menos 32 caracteres). As migrações rodam sozinhas quando a API ou o worker sobem. 
+
+| Endereço | O que é |
+|---|---|
+| `http://localhost:3000/painel` | painel de pedidos (pede o `TOKEN_ADMIN`) |
+| `http://localhost:3001` | Grafana, usuário `admin` e a senha do `SENHA_GRAFANA` |
+| `http://localhost:9090` | Prometheus |
+| `http://localhost:15672` | painel do RabbitMQ |
 
 Para rodar a versão compilada: `npm run build`, `npm start` e `npm run start:worker`.
 
@@ -84,6 +95,9 @@ Variáveis:
 - `URL_MINI_ERP`: endereço do Mini ERP, por exemplo `http://localhost:8080`; sem ela o worker usa um ERP simulado
 - `TIMEOUT_MINI_ERP_MS`: tempo máximo de cada chamada ao Mini ERP, padrão `5000`
 - `TAXA_FALHA_SIMULADA`: só com o ERP simulado, fração de pedidos em que ele falha, padrão `0`
+- `TOKEN_ADMIN`: token do painel de pedidos, mínimo de 32 caracteres; sem ele o painel fica desligado
+- `PORTA_METRICAS_WORKER`: porta do `/metricas` do worker, padrão `9464`
+- `SENHA_BANCO`, `SENHA_RABBITMQ` e `SENHA_GRAFANA`: usadas pelo Docker Compose
 
 ## Uso
 
@@ -150,6 +164,34 @@ Sem `URL_MINI_ERP`, o worker usa um ERP simulado. Para ver o retry e a DLQ funci
 
 Erros seguem o formato Problem Details (RFC 9457), igual ao Mini ERP.
 
+### Painel de pedidos
+
+![Painel de pedidos com falha](docs/imagens/painel-pedidos.jpg)
+
+Lista os pedidos por status, com o último erro. O botão Reprocessar volta o pedido para `RECEBIDO`, zera as tentativas e publica de novo na fila. A página usa estas rotas, que exigem `Authorization: Bearer <TOKEN_ADMIN>`:
+
+| Método | Rota | Descrição |
+|---|---|---|
+| `GET` | `/admin/pedidos` | Lista com `status`, `pagina` e `tamanho`, do mais recente para o mais antigo |
+| `POST` | `/admin/pedidos/{loja}/{id}/reprocessar` | Reenvia um pedido `FALHOU`; responde `409` se ele não estiver com falha |
+
+### Métricas
+
+![Dashboard do Grafana](docs/imagens/grafana.jpg)
+
+A API expõe `GET /metricas` e o worker expõe `/metricas` na porta `9464`. O Prometheus lê os dois a cada 10 segundos e o Grafana já sobe com o dashboard "Integra ERP".
+
+| Métrica | Onde | O que mede |
+|---|---|---|
+| `pedidos_recebidos_total{resultado}` | API | pedidos que chegaram: novo, repetido, conflito, inválido, assinatura inválida, erro |
+| `pedidos_por_status{status}` | API | quantos pedidos há em cada status, lido do banco |
+| `http_requisicoes_duracao_segundos{metodo,rota,status}` | API | tempo de resposta |
+| `pedidos_processados_total{resultado}` | worker | mensagens processadas, ignoradas, reenviadas para nova tentativa ou que falharam |
+| `processamento_duracao_segundos{resultado}` | worker | tempo para tratar uma mensagem |
+| `erp_chamadas_duracao_segundos{operacao,resultado}` | worker | tempo das chamadas ao Mini ERP |
+
+Os logs são JSON (Pino), com `reqId` em cada linha da API e `pedidoId` nas linhas do worker.
+
 ### Filas
 
 | Fila | Para que serve |
@@ -172,10 +214,10 @@ npm run test:unidade
 - [ADR 001: assinatura e validação do webhook](docs/adr/001-webhook-assinado-e-validado.md)
 - [ADR 002: fila com novas tentativas, DLQ e idempotência](docs/adr/002-fila-com-retry-dlq-e-idempotencia.md)
 - [ADR 003: integração com o Mini ERP](docs/adr/003-integracao-com-o-mini-erp.md)
+- [ADR 004: métricas e painel de pedidos com falha](docs/adr/004-metricas-e-painel.md)
 
 ## Próximos passos
 
-- métricas com Prometheus e Grafana e painel de pedidos com falha
 - Dockerfile da API e do worker e CI
 
 ## Licença
