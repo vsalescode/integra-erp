@@ -12,6 +12,8 @@ describe('lerConfiguracao', () => {
       urlRabbitmq: AMBIENTE_TESTE.URL_RABBITMQ,
       esperasRetryMs: [5000, 30000, 120000],
       prefetchWorker: 10,
+      urlMiniErp: undefined,
+      timeoutMiniErpMs: 5000,
     });
   });
 

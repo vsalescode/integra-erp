@@ -3,7 +3,8 @@ import { ErroDefinitivo, iniciarConsumidor } from '../../src/fila/consumidor.js'
 import { PublicadorRabbitmq } from '../../src/fila/publicador-rabbitmq.js';
 import { declararTopologia, EXCHANGE_PEDIDOS, FILA_FALHAS, FILA_PEDIDOS } from '../../src/fila/topologia.js';
 import type { MensagemPedido } from '../../src/pedidos/mensagem.js';
-import { ProcessamentoPedidos, type IntegracaoErp } from '../../src/pedidos/processamento.js';
+import type { IntegracaoErp, VendaRegistrada } from '../../src/erp/integracao.js';
+import { ProcessamentoPedidos } from '../../src/pedidos/processamento.js';
 import { RecebimentoComBanco } from '../../src/pedidos/recebimento.js';
 import { pedidoExemplo } from '../../scripts/pedido-exemplo.js';
 import { esperarAte, subirInfra, type Infra } from './infra.js';
@@ -21,12 +22,13 @@ class ErpRoteirizado implements IntegracaoErp {
     this.roteiros.set(id, respostas);
   }
 
-  async enviar(mensagem: MensagemPedido): Promise<void> {
+  async enviar(mensagem: MensagemPedido): Promise<VendaRegistrada> {
     const vez = this.chamadas.get(mensagem.id) ?? 0;
     this.chamadas.set(mensagem.id, vez + 1);
     const resposta = this.roteiros.get(mensagem.id)?.[vez] ?? 'ok';
     if (resposta === 'temporario') throw new Error(`ERP fora do ar (chamada ${vez + 1})`);
     if (resposta === 'definitivo') throw new ErroDefinitivo('SKU não existe no ERP');
+    return { idVenda: '00000000-0000-4000-8000-000000000001', totalCentavos: 13480 };
   }
 }
 
@@ -54,8 +56,8 @@ beforeAll(async () => {
 afterAll(() => infra?.parar());
 
 async function linhaDoPedido(id: string) {
-  const { rows } = await infra.pool.query<{ status: string; tentativas: number; ultimo_erro: string | null }>(
-    "select status, tentativas, ultimo_erro from pedido where loja = 'loja-fake' and id_externo = $1",
+  const { rows } = await infra.pool.query<{ status: string; tentativas: number; ultimo_erro: string | null; id_venda_erp: string | null; total_erp: string | null }>(
+    "select status, tentativas, ultimo_erro, id_venda_erp, total_erp from pedido where loja = 'loja-fake' and id_externo = $1",
     [id],
   );
   return rows[0];
@@ -117,7 +119,12 @@ describe('worker', () => {
   it('processa o pedido na primeira tentativa', async () => {
     await recebimento.receber(pedidoExemplo({ id: 'OK-1' }), new Date());
 
-    expect(await esperarStatus('OK-1', 'PROCESSADO')).toMatchObject({ tentativas: 1, ultimo_erro: null });
+    expect(await esperarStatus('OK-1', 'PROCESSADO')).toMatchObject({
+      tentativas: 1,
+      ultimo_erro: null,
+      id_venda_erp: '00000000-0000-4000-8000-000000000001',
+      total_erp: '134.80',
+    });
   });
 
   it('tenta de novo depois de falhas temporárias', async () => {

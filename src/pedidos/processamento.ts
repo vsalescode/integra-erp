@@ -1,27 +1,7 @@
 import type { Pool } from 'pg';
 import { ErroDefinitivo, type Tentativa, type TratadorPedidos } from '../fila/consumidor.js';
+import type { IntegracaoErp } from '../erp/integracao.js';
 import type { MensagemPedido, StatusPedido } from './mensagem.js';
-
-/** Envio do pedido para o ERP. A implementação com a API do Mini ERP entra na etapa 3. */
-export interface IntegracaoErp {
-  enviar(mensagem: MensagemPedido): Promise<void>;
-}
-
-/**
- * Simula o ERP para testar a fila: falha de forma temporária numa fração dos pedidos.
- */
-export class IntegracaoSimulada implements IntegracaoErp {
-  constructor(
-    private readonly taxaDeFalha = 0,
-    private readonly sortear: () => number = Math.random,
-  ) {}
-
-  async enviar(): Promise<void> {
-    if (this.sortear() < this.taxaDeFalha) {
-      throw new Error('falha simulada do ERP');
-    }
-  }
-}
 
 /**
  * Liga a fila ao banco. O RabbitMQ entrega "pelo menos uma vez", então a mesma mensagem
@@ -52,12 +32,13 @@ export class ProcessamentoPedidos implements TratadorPedidos {
         return 'ignorado';
       }
 
-      await this.erp.enviar(mensagem);
+      const venda = await this.erp.enviar(mensagem);
 
       await cliente.query(
-        `update pedido set status = 'PROCESSADO', tentativas = $3, ultimo_erro = null, atualizado_em = $4
+        `update pedido set status = 'PROCESSADO', tentativas = $3, ultimo_erro = null, atualizado_em = $4,
+                id_venda_erp = $5, total_erp = $6
          where loja = $1 and id_externo = $2`,
-        [mensagem.loja, mensagem.id, tentativa.numero, this.relogio()],
+        [mensagem.loja, mensagem.id, tentativa.numero, this.relogio(), venda.idVenda, (venda.totalCentavos / 100).toFixed(2)],
       );
       await cliente.query('commit');
       return 'processado';
