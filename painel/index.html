@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Integra ERP - pedidos</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 24px; color: #1f2328; background: #f6f8fa; }
+  h1 { font-size: 20px; margin: 0 0 16px; }
+  form, .barra { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
+  input, select, button { font: inherit; padding: 6px 10px; border: 1px solid #d0d7de; border-radius: 6px; background: #fff; }
+  button { cursor: pointer; }
+  button.principal { background: #1f6feb; color: #fff; border-color: #1f6feb; }
+  button:disabled { opacity: .5; cursor: default; }
+  table { width: 100%; border-collapse: collapse; background: #fff; border: 1px solid #d0d7de; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #eaeef2; font-size: 14px; vertical-align: top; }
+  th { background: #f6f8fa; font-weight: 600; }
+  .status { font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 10px; }
+  .FALHOU { background: #ffebe9; color: #cf222e; }
+  .PROCESSADO { background: #dafbe1; color: #1a7f37; }
+  .RECEBIDO { background: #fff8c5; color: #9a6700; }
+  .erro { color: #cf222e; max-width: 420px; word-break: break-word; }
+  .aviso { margin: 8px 0; color: #57606a; }
+</style>
+</head>
+<body>
+<h1>Pedidos</h1>
+
+<form id="form-token">
+  <input id="token" type="password" placeholder="TOKEN_ADMIN" autocomplete="off" size="40">
+  <button class="principal">Entrar</button>
+</form>
+
+<div class="barra">
+  <label>Status
+    <select id="status">
+      <option value="FALHOU">Com falha</option>
+      <option value="RECEBIDO">Recebidos</option>
+      <option value="PROCESSADO">Processados</option>
+      <option value="">Todos</option>
+    </select>
+  </label>
+  <button id="atualizar">Atualizar</button>
+  <button id="anterior">Anterior</button>
+  <button id="proxima">Próxima</button>
+  <span id="resumo" class="aviso"></span>
+</div>
+
+<p id="mensagem" class="aviso"></p>
+
+<table>
+  <thead>
+    <tr><th>Loja</th><th>Pedido</th><th>Status</th><th>Tentativas</th><th>Total</th><th>Último erro</th><th>Atualizado em</th><th></th></tr>
+  </thead>
+  <tbody id="linhas"></tbody>
+</table>
+
+<script>
+  const estado = { pagina: 0, tamanho: 20, total: 0 };
+  const $ = (id) => document.getElementById(id);
+  $('token').value = sessionStorage.getItem('tokenAdmin') ?? '';
+
+  async function chamar(caminho, opcoes = {}) {
+    const resposta = await fetch(caminho, {
+      ...opcoes,
+      headers: { authorization: 'Bearer ' + $('token').value },
+    });
+    const corpo = resposta.status === 204 ? null : await resposta.json();
+    if (!resposta.ok) throw new Error(corpo?.detail ?? corpo?.title ?? resposta.statusText);
+    return corpo;
+  }
+
+  function celula(texto, classe) {
+    const td = document.createElement('td');
+    td.textContent = texto ?? '';
+    if (classe) td.className = classe;
+    return td;
+  }
+
+  async function carregar() {
+    $('mensagem').textContent = '';
+    const filtro = new URLSearchParams({ pagina: estado.pagina, tamanho: estado.tamanho });
+    if ($('status').value) filtro.set('status', $('status').value);
+    try {
+      const pagina = await chamar('/admin/pedidos?' + filtro);
+      estado.total = pagina.totalElementos;
+      desenhar(pagina.conteudo);
+    } catch (erro) {
+      $('linhas').replaceChildren();
+      $('mensagem').textContent = erro.message;
+    }
+    const ultima = Math.max(0, Math.ceil(estado.total / estado.tamanho) - 1);
+    $('resumo').textContent = `${estado.total} pedido(s), página ${estado.pagina + 1} de ${ultima + 1}`;
+    $('anterior').disabled = estado.pagina === 0;
+    $('proxima').disabled = estado.pagina >= ultima;
+  }
+
+  function desenhar(pedidos) {
+    const linhas = pedidos.map((pedido) => {
+      const tr = document.createElement('tr');
+      const status = celula('');
+      const etiqueta = document.createElement('span');
+      etiqueta.className = 'status ' + pedido.status;
+      etiqueta.textContent = pedido.status;
+      status.append(etiqueta);
+
+      const acoes = celula('');
+      if (pedido.status === 'FALHOU') {
+        const botao = document.createElement('button');
+        botao.textContent = 'Reprocessar';
+        botao.onclick = () => reprocessar(pedido, botao);
+        acoes.append(botao);
+      }
+      const total = pedido.totalErp && pedido.totalErp !== Number(pedido.total).toFixed(2)
+        ? `${pedido.total} (ERP: ${pedido.totalErp})`
+        : pedido.total;
+
+      tr.append(
+        celula(pedido.loja),
+        celula(pedido.id),
+        status,
+        celula(String(pedido.tentativas)),
+        celula(total),
+        celula(pedido.ultimoErro, 'erro'),
+        celula(new Date(pedido.atualizadoEm).toLocaleString('pt-BR')),
+        acoes,
+      );
+      return tr;
+    });
+    $('linhas').replaceChildren(...linhas);
+  }
+
+  async function reprocessar(pedido, botao) {
+    botao.disabled = true;
+    try {
+      await chamar(`/admin/pedidos/${encodeURIComponent(pedido.loja)}/${encodeURIComponent(pedido.id)}/reprocessar`, { method: 'POST' });
+      $('mensagem').textContent = `Pedido ${pedido.id} enviado de novo para a fila.`;
+      setTimeout(carregar, 1000);
+    } catch (erro) {
+      botao.disabled = false;
+      $('mensagem').textContent = erro.message;
+    }
+  }
+
+  $('form-token').onsubmit = (evento) => {
+    evento.preventDefault();
+    sessionStorage.setItem('tokenAdmin', $('token').value);
+    carregar();
+  };
+  $('status').onchange = () => { estado.pagina = 0; carregar(); };
+  $('atualizar').onclick = carregar;
+  $('anterior').onclick = () => { estado.pagina--; carregar(); };
+  $('proxima').onclick = () => { estado.pagina++; carregar(); };
+  if ($('token').value) carregar();
+</script>
+</body>
+</html>

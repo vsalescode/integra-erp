@@ -12,6 +12,10 @@ describe('lerConfiguracao', () => {
       urlRabbitmq: AMBIENTE_TESTE.URL_RABBITMQ,
       esperasRetryMs: [5000, 30000, 120000],
       prefetchWorker: 10,
+      urlMiniErp: undefined,
+      timeoutMiniErpMs: 5000,
+      tokenAdmin: undefined,
+      portaMetricasWorker: 9464,
     });
   });
 
@@ -19,6 +23,12 @@ describe('lerConfiguracao', () => {
     const configuracao = lerConfiguracao({ ...AMBIENTE_TESTE, PORTA: '8080', ESPERAS_RETRY_MS: '100,200' });
     expect(configuracao.porta).toBe(8080);
     expect(configuracao.esperasRetryMs).toEqual([100, 200]);
+  });
+
+  it('trata variável vazia como não definida', () => {
+    const configuracao = lerConfiguracao({ ...AMBIENTE_TESTE, TOKEN_ADMIN: '', URL_MINI_ERP: '' });
+    expect(configuracao.tokenAdmin).toBeUndefined();
+    expect(configuracao.urlMiniErp).toBeUndefined();
   });
 
   it('falha logo quando falta algo obrigatório', () => {

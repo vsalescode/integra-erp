@@ -6,6 +6,8 @@ import { conectarFila } from './fila/conexao.js';
 import { PublicadorRabbitmq } from './fila/publicador-rabbitmq.js';
 import { declararTopologia } from './fila/topologia.js';
 import { criarLogger } from './log.js';
+import { MetricasApi } from './metricas.js';
+import { GestaoPedidosComBanco } from './pedidos/gestao.js';
 import { RecebimentoComBanco } from './pedidos/recebimento.js';
 
 async function iniciar(): Promise<void> {
@@ -23,11 +25,15 @@ async function iniciar(): Promise<void> {
     process.exit(1);
   });
 
+  const publicador = new PublicadorRabbitmq(fila.canal);
   const app = construirAplicacao({
     configuracao,
-    recebimento: new RecebimentoComBanco(pool, new PublicadorRabbitmq(fila.canal)),
+    recebimento: new RecebimentoComBanco(pool, publicador),
+    gestao: new GestaoPedidosComBanco(pool, publicador),
+    metricas: new MetricasApi(pool),
     log,
   });
+  if (!configuracao.tokenAdmin) log.warn('TOKEN_ADMIN não definido, painel de pedidos desligado');
 
   const encerrar = async (sinal: string) => {
     log.info({ sinal }, 'encerrando');
