@@ -41,7 +41,9 @@ export interface Configuracao {
 
 /** Lê a configuração das variáveis de ambiente e falha logo na subida se faltar algo. */
 export function lerConfiguracao(ambiente: NodeJS.ProcessEnv = process.env): Configuracao {
-  const resultado = esquemaConfiguracao.safeParse(ambiente);
+  // Variável vazia (ex.: TOKEN_ADMIN= no compose) conta como não definida.
+  const definidas = Object.fromEntries(Object.entries(ambiente).filter(([, valor]) => valor !== ''));
+  const resultado = esquemaConfiguracao.safeParse(definidas);
   if (!resultado.success) {
     const problemas = resultado.error.issues.map((problema) => `- ${problema.path.join('.')}: ${problema.message}`);
     throw new Error(`Configuração inválida:\n${problemas.join('\n')}`);
